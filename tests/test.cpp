@@ -1,0 +1,103 @@
+// Tests of the calculation: g++ -std=c++17 -Iinclude tests/test.cpp && ./a.out
+#undef NDEBUG
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include "carry.h"
+using namespace carry;
+
+static int n(int ymd) { return toDays(ymd / 10000, ymd / 100 % 100, ymd % 100); }
+
+// Days taken from the official lists and known value dates.
+static void calendars() {
+    struct { const char* ccy; std::vector<int> closed, open; } days[] = {
+        {"usd", {20260619, 20261126, 20270118, 20270705, 20271011}, {20260703, 20270618, 20271224, 20271231, 20260403}},
+        {"eur", {20260403, 20260406, 20260501, 20261225}, {20260514, 20260525, 20261224, 20261231}},
+        {"jpy", {20260102, 20260506, 20260921, 20260922, 20260923, 20261231, 20270322, 20280103, 20280922}, {20260507, 20270104, 20280428}},
+        {"gbp", {20260504, 20260525, 20260831, 20261228, 20271227, 20271228, 20280103}, {20261224, 20261229}},
+        {"chf", {20260102, 20260514, 20260525, 20280801}, {20261224, 20261231, 20270803}},
+        {"cad", {20260216, 20260518, 20260803, 20260930, 20261111, 20261228, 20280703, 20281002, 20281113}, {20260406, 20261229}},
+        {"aud", {20260126, 20260427, 20260608, 20260803, 20261005, 20261228, 20270426}, {20260309, 20261103}},
+        {"nzd", {20260102, 20260206, 20260427, 20260601, 20260710, 20261026, 20270208, 20270625}, {20260119, 20260126, 20270125, 20270201}},
+        {"sek", {20260106, 20260514, 20260619, 20261224, 20261231, 20270625}, {20260525, 20260618}},
+        {"nok", {20260402, 20260514, 20260525, 20261224, 20270517}, {20261231, 20260106}},
+        {"huf", {20260102, 20260525, 20260820, 20260821, 20261023, 20261224, 20270315, 20271101}, {20260316, 20261231, 20271026}},
+        {"pln", {20260106, 20260406, 20260604, 20261111, 20261224}, {20260403, 20260525, 20261231}},
+        {"czk", {20260508, 20260706, 20260928, 20261028, 20261117, 20261224}, {20260707, 20261231}}};
+    for (auto& c : days) {
+        assert(exactCalendar(c.ccy));
+        for (int d : c.closed) assert(!isBiz(c.ccy, n(d)));
+        for (int d : c.open) assert(isBiz(c.ccy, n(d)));
+    }
+    assert(!exactCalendar("dkk") && !exactCalendar("sar") && !exactCalendar("try"));
+    // Weekends: Friday-Saturday in Saudi Arabia, Saturday-Sunday in the Emirates (5 June 2026 is a Friday).
+    assert(!isBiz("sar", n(20260605)) && !isBiz("sar", n(20260606)) && isBiz("sar", n(20260607)));
+    assert(isBiz("aed", n(20260605)) && !isBiz("aed", n(20260606)) && !isBiz("aed", n(20260607)));
+
+    struct { const char *base, *quote; int trade, spot; } spots[] = {
+        {"cad", "chf", 20180803, 20180807}, {"usd", "sar", 20260603, 20260608}, {"usd", "sar", 20260604, 20260608},
+        {"usd", "sar", 20260605, 20260609}, {"usd", "cad", 20261224, 20261229}, {"usd", "cad", 20260602, 20260603},
+        {"usd", "jpy", 20270428, 20270506}, {"aud", "usd", 20260423, 20260428}, {"eur", "huf", 20260818, 20260824},
+        {"eur", "usd", 20261125, 20261127}, {"usd", "mxn", 20261125, 20261130}, {"eur", "gbp", 20261124, 20261127}, {"usd", "uyu", 20271110, 20271115}};
+    for (auto& s : spots) {
+        assert(spotDate(n(s.trade), {s.base, s.quote}) == n(s.spot));
+        assert(spotDate(n(s.trade), {s.quote, s.base}) == n(s.spot));
+    }
+    // ON and TN: from Wednesday over the long weekend; no ON on a Hungarian holiday; no TN if the next value date is spot;
+    // for T+1 pairs TN starts on the spot date.
+    struct { const char *base, *quote; int trade, on, tn; } shorts[] = {
+        {"usd", "huf", 20261223, 5, 1}, {"usd", "huf", 20261224, 0, 1}, {"usd", "huf", 20260609, 1, 1}, {"usd", "huf", 20260611, 1, 3},
+        {"usd", "huf", 20260612, 3, 1}, {"eur", "usd", 20261125, 2, 0}, {"eur", "usd", 20261009, 4, 0}, {"eur", "gbp", 20260430, 5, 0}, {"eur", "usd", 20261224, 4, 1},
+        {"usd", "cad", 20261224, 5, 1}, {"usd", "cad", 20260609, 1, 1}, {"usd", "sar", 20260604, 4, 0}, {"usd", "sar", 20260602, 1, 1}};
+    for (auto& s : shorts) {
+        Pair q{s.base, s.quote};
+        assert(overnightDays(q, n(s.trade)) == s.on && tomNextDays(q, n(s.trade)) == s.tn);
+    }
+    // Closed days up to spot: 24 HUF, 25 USD and HUF holiday, 26-27 weekend.
+    auto cl = closedDays({"usd", "huf"}, n(20261223), n(20261229));
+    assert(cl.size() == 3 && cl[0].from == n(20261224) && cl[0].holiday == std::vector<std::string>{"huf"} && cl[1].holiday.size() == 2);
+    assert(cl[2].allWeekend && cl[2].from == n(20261226) && cl[2].to == n(20261227));
+    cl = closedDays({"eur", "sar"}, n(20260604), n(20260608));  // Friday: SAR, Saturday: all, Sunday: EUR and USD
+    assert(cl.size() == 3 && cl[0].weekend == std::vector<std::string>{"sar"} && cl[1].allWeekend && cl[2].weekend.size() == 2);
+    assert(closedDays({"usd", "huf"}, n(20260609), n(20260611)).empty());
+    // Day roll: New York 17:00 (22:00 UTC in winter, 21:00 in summer), PHP 10:00 UTC, NZD Wellington 7:00 (18:00 UTC in its summer, 19:00 in its winter).
+    const Pair huf{"usd", "huf"}, nzd{"nzd", "usd"}, php{"usd", "php"};
+    auto at = [](int ymd, int h, int m) { return n(ymd) * 86400LL + h * 3600 + m * 60; };
+    assert(tradeDate(at(20261222, 21, 59), huf) == n(20261222) && tradeDate(at(20261222, 22, 0), huf) == n(20261223));
+    assert(tradeDate(at(20260609, 20, 59), huf) == n(20260609) && tradeDate(at(20260609, 21, 0), huf) == n(20260610));
+    assert(tradeDate(at(20260612, 23, 0), huf) == n(20260612) && tradeDate(at(20260614, 12, 0), huf) == n(20260612));
+    assert(tradeDate(at(20261225, 12, 0), huf) == n(20261224));
+    assert(tradeDate(at(20261221, 17, 59), nzd) == n(20261221) && tradeDate(at(20261221, 18, 0), nzd) == n(20261222));
+    assert(tradeDate(at(20261217, 9, 59), php) == n(20261217) && tradeDate(at(20261217, 10, 0), php) == n(20261218));
+    assert(tradeDate(at(20260609, 18, 59), nzd) == n(20260609) && tradeDate(at(20260609, 19, 0), nzd) == n(20260610));
+}
+
+int main() {
+    Pair p;
+    for (auto s : {"usd/huf", "USD-HUF", "usd huf", "usdhuf", " USD/HUF "}) assert(parsePair(s, p) && p.base == "usd" && p.quote == "huf");
+    for (auto s : {"", "usd", "usd/hu1", "usd/usd", "usd/huff", "us?/huf"}) assert(!parsePair(s, p));
+    parsePair("usd/huf", p);
+    int t = toDays(2026, 12, 23);
+    for (int z = 0; z < 60000; ++z) { Ymd d = fromDays(z); assert(toDays(d.y, d.m, d.d) == z); }
+    auto len = [](const char* ten, int trade, const Pair& q) { int sp = spotDate(trade, q), e = tenorDate(ten, sp, q); return e ? e - sp : 0; };
+    assert(spotDate(t, p) == toDays(2026, 12, 29));                              // 24 Hungarian, 25 common holiday
+    assert(len("SW", t, p) == 7 && len("1M", t, p) == 31 && len("2W", t, p) == 14);
+    assert(len("2M", t, p) == toDays(2027, 2, 26) - toDays(2026, 12, 29));       // the 28th is a Sunday, back to the 26th
+    assert(len("1Y", t, p) == 365 && len("XX", t, p) == 0);
+    calendars();
+    assert(std::fabs(yieldPct((85.12 + 184.88) / 2, 100, 343.93, 365) - 0.387145) < 1e-5); // 1.35 / 343.93 * 360 / 365
+    assert(std::fabs(yieldPct((179644.17 + 186644.19) / 2, 10000, 51.4929, 365) - 35.0796) < 1e-3);
+    int e = toDays(2027, 2, 24);                                                // spot: last business day of February
+    assert(len("1M", e, p) == 33 && len("SW", e, p) == 7);
+    assert(!len("1Y6M", t, p) && !len("M", t, p) && !len("", t, p));
+    double v;
+    assert(num("1,079.0000", v) && v == 1079 && num("-1,234,567.5", v) && v == -1234567.5);
+    for (auto s : {"", "-", "?", "nan", "343,93", "0x10", "1,2,345", ",123", "1.2.3"}) assert(!num(s, v));
+    assert(scaleFor({"usd", "czk"}).div == 1000 && scaleFor({"usd", "huf"}).known);
+    assert(!scaleFor({"jpy", "huf"}).known && !scaleFor({"usd", "brl"}).known);
+    int end;
+    assert(tenorDays("ON", p, t, end) == 5 && end == toDays(2026, 12, 28));
+    assert(tenorDays("TN", p, t, end) == 1 && end == toDays(2026, 12, 29));
+    assert(tenorDays("1M", p, t, end) == 31 && end == toDays(2027, 1, 29) && tenorDays("XX", p, t, end) == 0);
+    puts("OK");
+}
