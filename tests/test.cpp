@@ -3,7 +3,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include "carry.h"
+#include "report.h"
 using namespace carry;
 
 static int n(int ymd) { return toDays(ymd / 10000, ymd / 100 % 100, ymd % 100); }
@@ -72,6 +72,65 @@ static void calendars() {
     assert(tradeDate(at(20260609, 18, 59), nzd) == n(20260609) && tradeDate(at(20260609, 19, 0), nzd) == n(20260610));
 }
 
+// ON and TN points belong to the day they were quoted on.
+static void quoteDays() {
+    struct { int day, trade; } q[] = {{20261230, 20261230}, {20261025, 20261026}, {20261010, 20261009}, {20270101, 20261231}, {20270102, 20261231}, {20270103, 20270104}, {20261225, 20261224}};
+    for (auto& c : q) assert(quoteTradeDay(n(c.day)) == n(c.trade));
+    const Pair p{"usd", "huf"};
+    const int wed = n(20261230), thu = n(20261231);
+    int end;
+    assert(tenorDays("ON", p, thu, end) == 4 && end == n(20270104) && tenorDays("TN", p, thu, end) == 1 && end == n(20270105));
+    assert(tenorDays("ON", p, thu, end, wed) == 1 && end == thu && tenorDays("TN", p, thu, end, wed) == 4 && end == n(20270104));
+    assert(tenorDays("SW", p, thu, end, wed) == 7 && end == n(20270112));  // every other tenor runs from the current spot date
+    // The day rolls at 22:00 UTC in winter; for eight hours after that the older day is reported.
+    auto at = [](int ymd, int h, int m) { return n(ymd) * 86400LL + h * 3600 + m * 60; };
+    assert(!justRolledFrom(at(20261230, 21, 59), p) && justRolledFrom(at(20261230, 22, 0), p) == wed && justRolledFrom(at(20261231, 5, 59), p) == wed);
+    assert(!justRolledFrom(at(20261231, 6, 0), p) && !justRolledFrom(at(20270102, 0, 0), p) && justRolledFrom(at(20270103, 23, 0), p) == thu);
+}
+
+static void quotes() {
+    Quote q;
+    for (auto s : {"ON:0.28:1.72", "on 0.28 1.72", "\tON\t0.28\t1.72\r", "USDHUF ON FWD 0.28 1.72 30/12", "ON;0.28;1.72", " ON | 0.28 | 1.72 "})
+        assert(parseQuote(s, q) && q.tenor == "ON" && q.bid == 0.28 && q.offer == 1.72);
+    assert(parseQuote("1y 309.0000 1,079.0000", q) && q.tenor == "1Y" && q.offer == 1079);
+    assert(parseQuote("TN:-9.53:-4.31", q) && q.bid == -9.53);
+    for (auto s : {"", "ON", "ON 1", "ON 2 1", "ON x 1", "0.28 1.72", "XX 1 2", "1Y6M 1 2", "ON 0,28 1,72"}) assert(!parseQuote(s, q));
+}
+
+static bool has(const Report& r, const char* s) {
+    for (auto& x : r.notes) if (x.find(s) != std::string::npos) return true;
+    return false;
+}
+static void reports() {
+    Input in;
+    in.pair = {"usd", "huf"}; in.spot = 340; in.trade = n(20261231);
+    in.quotes = {{"ON", 0.5, 1.5}, {"TN", 2, 4}, {"1M", 20, 26}};
+    Report r = makeReport(in);
+    assert(r.spotDay == n(20270105) && r.rows.size() == 3 && r.rows[0].days == 4 && r.rows[1].days == 1 && r.rows[2].days == 31);
+    assert(r.notes.size() == 1 && r.notes[0] == "Not business days: 1 Jan USD, HUF holiday; 2-3 Jan weekend.");
+    in.rolledFrom = n(20261230);
+    assert(has(makeReport(in), "ON, TN: the trade date has just rolled from 2026-12-30 Wed"));
+    in.rolledFrom = 0; in.quoted = n(20261230);
+    r = makeReport(in);
+    assert(r.rows[0].days == 1 && r.rows[1].days == 4 && r.rows[2].days == 31 && has(r, "ON, TN: quoted on 2026-12-30 Wed"));
+    assert(std::fabs(r.rows[1].mid - 3.0 / 100 / 340 * 360 / 4 * 100) < 1e-9);
+    in.quotes = {{"1M", 20, 26}};
+    assert(!has(makeReport(in), "quoted on"));
+    in.pair = {"usd", "huf"}; in.trade = n(20261224); in.quoted = 0; in.quotes = {{"ON", 1, 2}};
+    r = makeReport(in);
+    assert(r.rows[0].days == 0 && r.rows[0].mid == 0 && has(r, "ON: no yield"));
+    in.pair = {"eur", "usd"}; in.trade = n(20261125); in.quotes = {{"TN", 1, 2}};
+    assert(has(makeReport(in), "TN: no separate trade"));
+    in.pair = {"usd", "cad"}; in.trade = n(20260609);
+    assert(has(makeReport(in), "TN: for a T+1 pair"));
+    in.pair = {"usd", "brl"}; in.spot = 5; in.quotes = {{"1M", 1, 90000}};
+    r = makeReport(in);
+    assert(has(r, "scale of this pair is not verified") && has(r, "No holiday calendar for BRL") && !has(r, "checked for") && has(r, "Unrealistic yield"));
+    in.pair = {"usd", "huf"}; in.trade = n(20280609); in.quotes = {{"1Y", 1, 2}};
+    assert(has(makeReport(in), "checked for 2026-2028 only"));
+    assert(closedText({"usd", "huf"}, n(20270129), n(20270202)) == "30-31 Jan weekend" && closedText({"usd", "huf"}, n(20261031), n(20261102)) == "31 Oct-1 Nov weekend");
+}
+
 int main() {
     Pair p;
     for (auto s : {"usd/huf", "USD-HUF", "usd huf", "usdhuf", " USD/HUF "}) assert(parsePair(s, p) && p.base == "usd" && p.quote == "huf");
@@ -85,6 +144,9 @@ int main() {
     assert(len("2M", t, p) == toDays(2027, 2, 26) - toDays(2026, 12, 29));       // the 28th is a Sunday, back to the 26th
     assert(len("1Y", t, p) == 365 && len("XX", t, p) == 0);
     calendars();
+    quoteDays();
+    quotes();
+    reports();
     assert(std::fabs(yieldPct((85.12 + 184.88) / 2, 100, 343.93, 365) - 0.387145) < 1e-5); // 1.35 / 343.93 * 360 / 365
     assert(std::fabs(yieldPct((179644.17 + 186644.19) / 2, 10000, 51.4929, 365) - 35.0796) < 1e-3);
     int e = toDays(2027, 2, 24);                                                // spot: last business day of February
