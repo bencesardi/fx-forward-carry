@@ -44,8 +44,11 @@ inline Scale scaleFor(const Pair& p) {
 // ---------- Numbers ----------
 inline bool num(std::string s, double& v) {
     if (s.empty() || s.size() > 20 || s.find_first_not_of("0123456789.,+-") != std::string::npos) return false;
-    // A comma can only separate thousands: exactly three digits have to follow it.
-    if (s.find('.') < s.rfind(',') && s.find(',') != std::string::npos) return false;  // 1.234,567: not the English format
+    // A comma can only separate thousands: exactly three digits have to follow it. Without a decimal point 1,164 could
+    // be meant as 1.164, and 0,285 certainly is 0.285, so neither is read.
+    if (s.find(',') != std::string::npos && (s.find('.') == std::string::npos || s.find('.') < s.rfind(','))) return false;
+    const size_t first = s.find_first_not_of("+-");
+    if (first != std::string::npos && s[first] == '0' && first + 1 < s.size() && s[first + 1] != '.') return false;  // 079, 0,285.5
     for (size_t i; (i = s.find(',')) != std::string::npos; s.erase(i, 1)) {
         size_t k = s.find_first_not_of("0123456789", i + 1);
         if (i == 0 || (k == std::string::npos ? s.size() : k) - i != 4) return false;

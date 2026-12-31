@@ -12,7 +12,7 @@ struct Quote { std::string tenor; double bid, offer; };
 struct Input {
     Pair pair; double spot = 0;
     int trade = 0;       // trade date
-    int quoted = 0;      // trade date of the ON and TN quotes, 0 if it is the same
+    int quoted = 0;      // day of the ON and TN quotes, 0 if it is the trade date
     int rolledFrom = 0;  // the trade date before, if the day has just rolled and nobody has named the quote day; else 0
     std::vector<Quote> quotes;
 };
@@ -44,16 +44,29 @@ inline int justRolledFrom(long long utc, const Pair& p) {
 // One quote: a tenor, then bid and offer. Separators: space, tab, colon, semicolon or bar. Text before the tenor and
 // after the offer is ignored, and so is the word FWD, so a row copied from a table can be read as well.
 inline bool parseQuote(const std::string& line, Quote& q) {
-    std::vector<std::string> w(1);
+    std::vector<std::string> w(1), sep(1);  // the words and what stands before each of them
     for (char c : line)
         if (std::string(" \t\r:;|").find(c) == std::string::npos) w.back() += c;
-        else if (!w.back().empty()) w.emplace_back();
+        else {
+            if (!w.back().empty()) { w.emplace_back(); sep.emplace_back(); }
+            sep.back() += c;
+        }
     size_t i = 0;
     auto isTenor = [](const std::string& s) { return s == "ON" || s == "TN" || tenorDate(s, 0, {"usd", "eur"}) > 0; };
     while (i < w.size() && !isTenor(upper(w[i]))) ++i;
     if (i == w.size()) return false;
     q.tenor = upper(w[i++]);
     if (i < w.size() && upper(w[i]) == "FWD") ++i;
+    // Thousands separated with a space, as in 1 184.00 1 300.00 or 950 1 184.00, would be cut into the wrong numbers.
+    auto digits = [](const std::string& s, size_t from) { return std::min(s.find_first_not_of("0123456789", from), s.size()) - from; };
+    auto group = [&](size_t k) {
+        if (k + 1 >= w.size() || sep[k + 1] != " ") return false;
+        const std::string &a = w[k], &b = w[k + 1];
+        const size_t sign = a[0] == '-', n = digits(a, sign), m = digits(b, 0);
+        return n >= 1 && n <= 3 && sign + n == a.size() && m == 3 && (b.size() == 3 || b[3] == '.');
+    };
+    double next;
+    if (group(i + 1) || (group(i) && (group(i + 2) || (i + 2 < w.size() && sep[i + 2] == " " && num(w[i + 2], next))))) return false;
     return i + 1 < w.size() && num(w[i], q.bid) && num(w[i + 1], q.offer) && q.bid <= q.offer;
 }
 
@@ -74,7 +87,7 @@ inline std::string closedText(const Pair& p, int from, int to) {
 
 inline Report makeReport(const Input& in) {
     const Pair& p = in.pair;
-    const int quoted = in.quoted ? in.quoted : in.trade;
+    const int quoted = quoteTradeDay(in.quoted ? in.quoted : in.trade);
     Report r;
     r.scale = scaleFor(p);
     r.spotDay = spotDate(in.trade, p);
