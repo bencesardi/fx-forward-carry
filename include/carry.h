@@ -1,4 +1,4 @@
-// Forward carry: currency pair, scale of the forward points, annualised yield. Value dates: calendar.h
+// Forward carry: currency pair, scale of the forward points, tenor lengths, annualised yield. Value dates: calendar.h
 #pragma once
 #include <cctype>
 #include <cstdlib>
@@ -60,11 +60,23 @@ inline double yieldPct(double points, double div, double spot, int days) {
     return points / div / spot * 360.0 / days * 100.0;
 }
 
+// Trade date a quote belongs to: a Sunday quote already to Monday, a Saturday quote still to Friday,
+// a quote from 1 January or 25 December to the last trading day before.
+inline int quoteTradeDay(int z) {
+    auto closed = [](int d) { Ymd t = fromDays(d); int w = weekday(d); return w == SAT || w == SUN || (t.m == 1 && t.d == 1) || (t.m == 12 && t.d == 25); };
+    const int step = weekday(z) == SUN ? 1 : -1;
+    while (closed(z)) z += step;
+    return z;
+}
+
 // Calendar days of a tenor; 0 if it is unknown or cannot settle. The value date goes to 'end'.
 // ON runs from the trade date, TN from the next value date, every other tenor from spot.
-inline int tenorDays(const std::string& tenor, const Pair& p, int trade, int& end) {
-    if (tenor == "ON") { int d = overnightDays(p, trade); end = trade + d; return d; }
-    if (tenor == "TN") { int d = tomNextDays(p, trade); end = rollForward(p, trade + 1) + d; return d; }
+// ON and TN points belong to the day they were quoted on: after the day has rolled, the old points still cover the old
+// period. 'quoted' is the trade date of the quote, 0 if it is the same as 'trade'.
+inline int tenorDays(const std::string& tenor, const Pair& p, int trade, int& end, int quoted = 0) {
+    const int from = quoted ? quoted : trade;
+    if (tenor == "ON") { int d = overnightDays(p, from); end = from + d; return d; }
+    if (tenor == "TN") { int d = tomNextDays(p, from); end = rollForward(p, from + 1) + d; return d; }
     const int spot = spotDate(trade, p);
     end = tenorDate(tenor, spot, p);
     return end ? end - spot : 0;
