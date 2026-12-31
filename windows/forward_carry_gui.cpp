@@ -14,12 +14,21 @@
 using namespace carry;
 
 enum { ID_PAIR = 101, ID_SPOT, ID_TRADE, ID_QUOTED, ID_POINTS, ID_LIST, ID_NOTES, ID_LABEL };
-static const wchar_t kSample[] = L"ON\t0.28\t1.72\r\nTN\t0.20\t0.40\r\n1W\t4.10\t5.90\r\n1M\t59.60\t65.40\r\n3M\t98.20\t112.60\r\n6M\t101.50\t138.00\r\n1Y\t85.12\t184.88";
+static const wchar_t kSample[] =  // one line for every usual tenor from ON to 1Y
+    L"ON\t0.28\t1.72\r\nTN\t0.20\t0.40\r\n1W\t4.10\t5.90\r\n2W\t18.50\t22.30\r\n3W\t36.00\t41.00\r\n"
+    L"1M\t59.60\t65.40\r\n2M\t82.00\t92.00\r\n3M\t98.20\t112.60\r\n4M\t100.40\t121.60\r\n5M\t101.20\t129.80\r\n6M\t101.50\t138.00\r\n"
+    L"7M\t99.00\t146.00\r\n8M\t97.00\t153.00\r\n9M\t94.50\t160.50\r\n10M\t91.80\t168.20\r\n11M\t88.60\t176.40\r\n1Y\t85.12\t184.88";
+static const char kSampleSpot[] = "343.93";
 static const char kSampleNote[] = "These are sample numbers, not market data. Type or paste your own.";
 
 static HWND g_main, g_pair, g_spot, g_trade, g_quoted, g_points, g_list, g_notes, g_label[5];
 static bool g_filling = true;  // the program itself is changing a field
-static bool g_sample = true;   // the sample numbers are still in place
+static std::vector<Quote> g_sample;   // the sample lines, to tell which of them are still in place
+static HWND g_focus;                  // the field to return to when the window becomes active again
+static Pair g_shownPair;              // what the table shows now, to notice when the trade date rolls
+static int g_shownTrade;
+static std::string g_shortPoints;        // the pair and its ON and TN points
+static int g_pointsDay, g_pointsRolled;  // trade date when these last changed, and the one before if it had just rolled
 static bool g_ownTrade, g_ownQuoted;  // the user has set the date
 static double g_dpi = 1;
 static int S(int v) { return (int)(v * g_dpi + 0.5); }
@@ -40,6 +49,28 @@ static int dateOf(HWND h) {
     SYSTEMTIME t{};
     DateTime_GetSystemtime(h, &t);
     return toDays(t.wYear, t.wMonth, t.wDay);
+}
+static std::vector<Quote> parseLines(const std::string& text, std::string* skipped = nullptr, int* nSkipped = nullptr) {
+    std::vector<Quote> r;
+    for (size_t a = 0, b; a < text.size(); a = b + 1) {
+        b = std::min(text.find('\n', a), text.size());
+        const std::string line = trimmed(text.substr(a, b - a));
+        Quote q;
+        if (line.empty()) continue;
+        if (parseQuote(line, q)) r.push_back(q);
+        else if (skipped && ++*nSkipped <= 3) *skipped += (skipped->empty() ? "" : "; ") + line.substr(0, 40);
+    }
+    return r;
+}
+// The note on the sample numbers: where they still stand.
+static std::string sampleNote(const std::vector<Quote>& quotes, bool spot) {
+    std::vector<std::string> left;
+    for (const Quote& q : quotes)
+        for (const Quote& s : g_sample)
+            if (q.tenor == s.tenor && q.bid == s.bid && q.offer == s.offer) { left.push_back(q.tenor); break; }
+    if (left.size() == quotes.size()) return kSampleNote;
+    if (spot) left.insert(left.begin(), "spot");
+    return left.empty() ? "" : "Still sample numbers, not market data: " + join(left) + ". Type your own, or delete the lines you do not need.";
 }
 static void setDate(HWND h, int z) {
     if (dateOf(h) == z) return;
@@ -92,30 +123,32 @@ static void recalculate() {
     SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(g_list);
     SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
+    g_shownTrade = 0;
     Input in;
     if (!parsePair(trimmed(textOf(g_pair)), in.pair)) return notes("Not a currency pair. Example: usd/huf");
     // The dates follow the clock until the user sets them.
     const long long now = (long long)std::time(nullptr);
-    if (!g_ownTrade) setDate(g_trade, tradeDate(now, in.pair));
+    const int today = tradeDate(now, in.pair);
+    std::string skipped, shortPoints = in.pair.base + in.pair.quote;
+    int nSkipped = 0;
+    in.quotes = parseLines(textOf(g_points), &skipped, &nSkipped);
+    for (const Quote& q : in.quotes)
+        if (q.tenor == "ON" || q.tenor == "TN") shortPoints += " " + q.tenor + " " + std::to_string(q.bid) + " " + std::to_string(q.offer);
+    if (shortPoints != g_shortPoints) { g_shortPoints = shortPoints; g_pointsDay = today; g_pointsRolled = justRolledFrom(now, in.pair); }
+    if (!g_ownTrade) setDate(g_trade, today);
     in.trade = dateOf(g_trade);
-    if (!g_ownQuoted) setDate(g_quoted, in.trade);
-    in.quoted = quoteTradeDay(dateOf(g_quoted));
-    if (!g_ownTrade && !g_ownQuoted) in.rolledFrom = justRolledFrom(now, in.pair);
+    // ON and TN points typed before the day rolled keep their day.
+    if (!g_ownQuoted) setDate(g_quoted, g_ownTrade ? in.trade : g_pointsDay);
+    in.quoted = dateOf(g_quoted);
+    if (!g_ownTrade && !g_ownQuoted && g_pointsDay == today) in.rolledFrom = g_pointsRolled;
+    g_shownPair = in.pair; g_shownTrade = in.trade;
     if (weekday(in.trade) == SAT || weekday(in.trade) == SUN) return notes("The trade date is on a weekend.");
     if (!num(trimmed(textOf(g_spot)), in.spot) || in.spot <= 0) return notes("Enter the spot rate with a decimal point, for example 343.93");
 
-    std::string skipped, text = textOf(g_points) + "\n";
-    int nSkipped = 0;
-    for (size_t a = 0, b; (b = text.find('\n', a)) != std::string::npos; a = b + 1) {
-        const std::string line = trimmed(text.substr(a, b - a));
-        Quote q;
-        if (line.empty()) continue;
-        if (parseQuote(line, q)) in.quotes.push_back(q);
-        else if (++nSkipped <= 3) skipped += (skipped.empty() ? "" : "; ") + line.substr(0, 40);
-    }
-    if (in.quotes.empty()) return notes("Enter the forward points, one line for each tenor: tenor, bid, offer. Example: 1M 59.6 65.4\n"
+    if (in.quotes.empty()) return notes("Enter the forward points with a decimal point, one line for each tenor: tenor, bid, offer. Example: 1M 59.6 65.4\n"
                                         "Tenors: ON, TN, SW, 1W to 52W, 1M to 12M, 1Y.");
     const Report r = makeReport(in);
+    SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
     int i = 0;
     for (const Row& x : r.rows) {
         std::wstring cell[6] = {widen(x.tenor), L"-", L"-", L"-", L"-", L"-"};
@@ -130,25 +163,40 @@ static void recalculate() {
         for (int c = 1; c < 6; ++c) ListView_SetItemText(g_list, i, c, &cell[c][0]);
         ++i;
     }
+    SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_list, nullptr, TRUE);
     char head[160];
     std::snprintf(head, sizeof head, "%s/%s   Spot: %g   Scale: 1/%g   Trade date: %s   Spot date: %s", upper(in.pair.base).c_str(), upper(in.pair.quote).c_str(),
                   in.spot, r.scale.div, dateText(in.trade).c_str(), dateText(r.spotDay).c_str());
     std::string m = head;
-    if (g_sample) m += std::string("\n") + kSampleNote;
+    const std::string sample = sampleNote(in.quotes, trimmed(textOf(g_spot)) == kSampleSpot);
+    if (!sample.empty()) m += "\n" + sample;
     for (const std::string& n : r.notes) m += "\n" + n;
-    if (nSkipped) m += "\nLines not read (" + std::to_string(nSkipped) + "), each needs a tenor, a bid and an offer not below the bid: " + skipped;
+    if (nSkipped) m += "\nLines not read (" + std::to_string(nSkipped) + "), each needs a tenor, a bid and an offer not below the bid, with decimal points and no spaces inside the numbers: " + skipped;
     notes(m);
+}
+
+static RECT workArea() {
+    MONITORINFO mi{sizeof mi, {}, {}, 0};
+    if (!GetMonitorInfoW(MonitorFromWindow(g_main, MONITOR_DEFAULTTONEAREST), &mi)) SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+    return mi.rcWork;
 }
 
 static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_SIZE: layout(); return 0;
     case WM_COMMAND:
-        if (HIWORD(w) == EN_CHANGE && !g_filling) {
-            if (LOWORD(w) != ID_PAIR) g_sample = false;
-            recalculate();
-        }
+        if (HIWORD(w) == EN_CHANGE && !g_filling) recalculate();
         return 0;
+    case WM_TIMER: {  // the trade date rolls while the window is open
+        const long long now = (long long)std::time(nullptr);
+        if (g_shownTrade && !g_ownTrade && tradeDate(now, g_shownPair) != g_shownTrade) recalculate();
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(w) == WA_INACTIVE && IsChild(h, GetFocus())) g_focus = GetFocus();
+        break;
+    case WM_SETFOCUS: SetFocus(g_focus); return 0;
     case WM_NOTIFY: {
         const NMHDR* n = (const NMHDR*)l;
         if (n->code == DTN_DATETIMECHANGE && !g_filling) {
@@ -158,7 +206,11 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_CTLCOLORSTATIC: SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
-    case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize = {S(740), S(480)}; return 0;
+    case WM_GETMINMAXINFO: {
+        const RECT a = workArea();
+        ((MINMAXINFO*)l)->ptMinTrackSize = {std::min<LONG>(S(740), a.right - a.left), std::min<LONG>(S(480), a.bottom - a.top)};
+        return 0;
+    }
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -174,7 +226,15 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int cmd) {
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpfnWndProc = mainProc; wc.lpszClassName = L"ForwardCarryManual"; RegisterClassW(&wc);
     g_main = CreateWindowW(wc.lpszClassName, L"FX forward carry calculator", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(800), S(600), nullptr, nullptr, hi, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, S(800), S(690), nullptr, nullptr, hi, nullptr);
+    // The whole window has to be on the screen: it is moved, and made smaller if it still does not fit.
+    RECT at{};
+    const RECT area = workArea();
+    if (GetWindowRect(g_main, &at)) {
+        const LONG width = std::min(at.right - at.left, area.right - area.left), height = std::min(at.bottom - at.top, area.bottom - area.top);
+        const LONG x = std::max(area.left, std::min(at.left, area.right - width)), y = std::max(area.top, std::min(at.top, area.bottom - height));
+        SetWindowPos(g_main, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 
     auto child = [&](DWORD ex, const wchar_t* cls, const wchar_t* txt, DWORD st, int id) {
         return CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | st, 0, 0, 0, 0, g_main, (HMENU)(INT_PTR)id, hi, nullptr);
@@ -182,7 +242,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int cmd) {
     const wchar_t* label[] = {L"Currency pair", L"Spot", L"Trade date", L"Quote day (ON, TN)", L"Forward points: tenor, bid, offer"};
     for (int i = 0; i < 5; ++i) g_label[i] = child(0, L"STATIC", label[i], SS_NOPREFIX, ID_LABEL + i);
     g_pair = child(WS_EX_CLIENTEDGE, L"EDIT", L"usd/huf", WS_TABSTOP | ES_AUTOHSCROLL, ID_PAIR);
-    g_spot = child(WS_EX_CLIENTEDGE, L"EDIT", L"343.93", WS_TABSTOP | ES_AUTOHSCROLL, ID_SPOT);
+    g_spot = child(WS_EX_CLIENTEDGE, L"EDIT", widen(kSampleSpot).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, ID_SPOT);
     g_trade = child(0, DATETIMEPICK_CLASSW, L"", WS_TABSTOP | DTS_SHORTDATEFORMAT, ID_TRADE);
     g_quoted = child(0, DATETIMEPICK_CLASSW, L"", WS_TABSTOP | DTS_SHORTDATEFORMAT, ID_QUOTED);
     for (HWND x : {g_trade, g_quoted}) DateTime_SetFormat(x, L"yyyy-MM-dd");
@@ -205,10 +265,21 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int cmd) {
     const int tabs[] = {22, 54};  // dialog units: tenor, bid, offer under each other
     SendMessageW(g_points, EM_SETTABSTOPS, 2, (LPARAM)tabs);
     g_filling = false;
+    g_sample = parseLines(textOf(g_points));
+    g_focus = g_pair;
     recalculate();
+    SetTimer(g_main, 1, 30000, nullptr);
     ShowWindow(g_main, cmd);
     MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        // In the points field Tab inserts a tab, as in the sample; Ctrl+Tab and Shift+Tab leave the field.
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB && msg.hwnd == g_points) {
+            const bool back = GetKeyState(VK_SHIFT) < 0;
+            if (back || GetKeyState(VK_CONTROL) < 0) SetFocus(GetNextDlgTabItem(g_main, g_points, back));
+            else SendMessageW(g_points, EM_REPLACESEL, TRUE, (LPARAM)L"\t");
+            continue;
+        }
         if (!IsDialogMessageW(g_main, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
     return 0;
 }
