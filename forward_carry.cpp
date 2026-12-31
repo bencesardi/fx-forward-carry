@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
                               "--quoted  day of the ON and TN quotes, default: the trade date");
     Input in;
     if (!parsePair(argv[1], in.pair)) return fail(std::string("Not a currency pair: ") + argv[1]);
-    if (!num(argv[2], in.spot) || in.spot <= 0) return fail(std::string("Not a spot rate: ") + argv[2]);
+    if (!num(argv[2], in.spot) || in.spot <= 0) return fail(std::string("Not a spot rate: ") + argv[2] + " (use a decimal point, as in 343.93)");
     const long long now = (long long)std::time(nullptr);
     int bad = 0;
     for (int i = 3; i < argc; ++i) {
@@ -32,15 +32,16 @@ int main(int argc, char** argv) {
         if (a == "--date" || a == "--quoted") {
             int z;
             if (++i >= argc || !parseDate(argv[i], z)) return fail(a + " needs a date: YYYY-MM-DD");
-            if (a == "--quoted") { in.quoted = quoteTradeDay(z); continue; }
+            if (a == "--quoted") { in.quoted = z; continue; }
             if (weekday(z) == SAT || weekday(z) == SUN) return fail("The trade date is on a weekend.");
             in.trade = z;
             continue;
         }
         Quote q;
         if (parseQuote(a, q)) in.quotes.push_back(q);
-        else { std::fprintf(stderr, "Skipped, not TENOR:BID:OFFER with BID <= OFFER: %s\n", a.c_str()); ++bad; }
+        else { std::fprintf(stderr, "Skipped, not TENOR:BID:OFFER with decimal points and BID <= OFFER: %s\n", a.c_str()); ++bad; }
     }
+    if (in.quotes.empty()) return fail("No forward points to calculate with. Example: 1M:59.6:65.4");
     if (!in.trade) {
         in.trade = tradeDate(now, in.pair);
         if (!in.quoted) in.rolledFrom = justRolledFrom(now, in.pair);
