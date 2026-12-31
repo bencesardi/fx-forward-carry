@@ -1,3 +1,4 @@
 /forward_carry
 /test
 *.exe
+*.o

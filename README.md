@@ -1,6 +1,6 @@
 # FX forward carry calculator
 
-Annualised carry from FX forward points, with the value dates worked out from real settlement calendars. Small C++17 headers, a command-line tool and tests. No dependencies.
+Annualised carry from FX forward points, with the value dates worked out from real settlement calendars. Small C++17 headers, a command-line tool, a Windows program and tests. No dependencies.
 
 By [Bence Sardi](https://bencesardi.com) · ORCID [0009-0000-9424-1590](https://orcid.org/0009-0000-9424-1590)
 
@@ -18,11 +18,40 @@ ON     2026-12-28 Mon      5      0.06      0.36      0.21
 TN     2026-12-29 Tue      1      0.21      0.42      0.31
 1M     2027-01-29 Fri     31      2.01      2.21      2.11
 1Y     2027-12-29 Wed    365      0.24      0.53      0.39
+
+Not business days: 24 Dec HUF holiday; 25 Dec USD, HUF holiday; 26-27 Dec weekend.
 ```
 
 The points above are sample input, not market data.
 
 The overnight line shows why the calendar matters. A trade on Wednesday 23 December runs for five days, over two Hungarian holidays and a weekend. Counted as one day, the same points would look like five times the yield.
+
+## Windows program
+
+![The Windows program with sample numbers](docs/windows.png)
+
+[Download ForwardCarry-windows-x64.zip](https://github.com/bencesardi/fx-forward-carry/releases/latest/download/ForwardCarry-windows-x64.zip), unpack it and start `ForwardCarry.exe`. There is nothing to install. It needs 64-bit Windows 10 or 11.
+
+Type the pair, the spot rate and the forward points, one line for each tenor, or paste the lines from a table. The yields are recalculated after every change. The program reads and writes no files and does not use the network.
+
+The file has no digital signature, so Windows may show a warning at the first start. If you prefer, build it from the source.
+
+## The quote day of ON and TN
+
+The length of an overnight or tom-next trade belongs to the day its points were quoted on. After the day has rolled, points from the day before still cover the old period. Counted with the new day, the same points give a wrong yield.
+
+Take points quoted on Wednesday 30 December 2026, with the yield calculated on Thursday:
+
+| | ON | TN |
+|---|---|---|
+| Quoted on Wednesday 30 December | 1 day | 4 days, over 1 January and a weekend |
+| Quoted on Thursday 31 December | 4 days | 1 day |
+
+So the quote day can be set apart from the trade date: `--quoted` on the command line, *Quote day* in the window. Sources do not roll their points at the same moment. In the first eight hours after a roll the program says so if the difference changes the number of days.
+
+```
+$ ./forward_carry usd/huf 340 --date 2026-12-31 --quoted 2026-12-30 ON:0.5:1.5 TN:2:4 1M:20:26
+```
 
 ## Formula
 
@@ -53,13 +82,14 @@ The sources are named at the top of [`include/calendar.h`](include/calendar.h). 
 ```
 g++ -std=c++17 -O2 -Iinclude forward_carry.cpp -o forward_carry
 g++ -std=c++17 -Iinclude tests/test.cpp -o test && ./test
+sh windows/build.sh      # the Windows program, with MinGW-w64
 ```
 
-Tenors: `ON`, `TN`, `SW`, `1W` to `52W`, `1M` to `12M`, `1Y`. Each one is given as `TENOR:BID:OFFER`. Without `--date` the program takes the current trade date.
+Tenors: `ON`, `TN`, `SW`, `1W` to `52W`, `1M` to `12M`, `1Y`. Each one is given as `TENOR:BID:OFFER`. Without `--date` the program takes the current trade date, and without `--quoted` the ON and TN points count as quoted on the trade date.
 
 ## Limits
 
-The program has no market data and fetches none. Results depend on the points you enter. For information only, not investment advice.
+The programs have no market data and fetch none. Results depend on the points you enter. For information only, not investment advice.
 
 ## Licence
 
