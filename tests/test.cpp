@@ -94,7 +94,11 @@ static void quotes() {
         assert(parseQuote(s, q) && q.tenor == "ON" && q.bid == 0.28 && q.offer == 1.72);
     assert(parseQuote("1y 309.0000 1,079.0000", q) && q.tenor == "1Y" && q.offer == 1079);
     assert(parseQuote("TN:-9.53:-4.31", q) && q.bid == -9.53);
-    for (auto s : {"", "ON", "ON 1", "ON 2 1", "ON x 1", "0.28 1.72", "XX 1 2", "1Y6M 1 2", "ON 0,28 1,72"}) assert(!parseQuote(s, q));
+    for (auto s : {"", "ON", "ON 1", "ON 2 1", "ON x 1", "0.28 1.72", "XX 1 2", "1Y6M 1 2", "ON 0,28 1,72", "1M:0,285:0,300", "1M 0,280 1,720", "1M 1,164 1,720",
+                   "1Y 1 079.00 1 184.00", "1Y 1 184.00 1 300.00", "1Y 0.50 1 184.00", "1Y -1 184.00 -1 079.00", "1Y 1 184 1 300", "1Y -1 184.00 -950.00", "1Y 1 184.00 1300.00", "1Y -950 1 184.00",
+                   "1Y 0.5 1 184", "1Y\t1 079.00\t1 184.00", "1Y\t950.00\t1 184.00"}) assert(!parseQuote(s, q));
+    for (auto s : {"1Y 1 184", "1Y\t1\t184.00\t5\t300.00\t30/12", "1Y:1:184:200:300", "USDHUF 1Y FWD 1 184 30/12"}) assert(parseQuote(s, q) && q.bid == 1 && q.offer == 184);
+    assert(parseQuote("1Y\t100\t140\t150\t160", q) && q.offer == 140 && parseQuote("1M\t99.5\t102\t100.75", q) && q.offer == 102);
 }
 
 static bool has(const Report& r, const char* s) {
@@ -119,6 +123,9 @@ static void reports() {
     in.pair = {"usd", "huf"}; in.trade = n(20261224); in.quoted = 0; in.quotes = {{"ON", 1, 2}};
     r = makeReport(in);
     assert(r.rows[0].days == 0 && r.rows[0].mid == 0 && has(r, "ON: no yield"));
+    in.trade = n(20270101);  // no trading: the last trading day before counts, with and without the quote day
+    for (int z : {0, n(20270101), n(20261231)}) { in.quoted = z; r = makeReport(in); assert(r.rows[0].days == 4 && has(r, "ON: quoted on 2026-12-31 Thu")); }
+    in.quoted = 0;
     in.pair = {"eur", "usd"}; in.trade = n(20261125); in.quotes = {{"TN", 1, 2}};
     assert(has(makeReport(in), "TN: no separate trade"));
     in.pair = {"usd", "cad"}; in.trade = n(20260609);
@@ -154,7 +161,7 @@ int main() {
     assert(!len("1Y6M", t, p) && !len("M", t, p) && !len("", t, p));
     double v;
     assert(num("1,079.0000", v) && v == 1079 && num("-1,234,567.5", v) && v == -1234567.5);
-    for (auto s : {"", "-", "?", "nan", "343,93", "0x10", "1,2,345", ",123", "1.2.3"}) assert(!num(s, v));
+    for (auto s : {"", "-", "?", "nan", "343,93", "0x10", "1,2,345", ",123", "1.2.3", "0,285", "-0,285", "1,164", "343,930", "0,285.5", "079.00", "-079", "1,234,567"}) assert(!num(s, v));
     assert(scaleFor({"usd", "czk"}).div == 1000 && scaleFor({"usd", "huf"}).known);
     assert(!scaleFor({"jpy", "huf"}).known && !scaleFor({"usd", "brl"}).known);
     int end;
